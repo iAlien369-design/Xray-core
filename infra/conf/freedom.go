@@ -129,7 +129,7 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 			fragment.PacketsFrom = from
 			fragment.PacketsTo = to
 			if fragment.PacketsFrom == 0 {
-				return nil, newError("fragment PacketsFrom cannot be 0 for a range; use \"tlshello\" for TLS Hello fragmentation")
+				return nil, newError("fragment PacketsFrom cannot be 0 for a numeric range. Use \"tlshello\" for TLS Hello fragmentation.")
 			}
 		}
 

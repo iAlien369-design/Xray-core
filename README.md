@@ -114,12 +114,12 @@ It is configured on a `freedom` outbound.
 
 **How it works:**
 
-- In `"tlshello"` mode the TLS record layer is inspected and the ClientHello
+- In `"tlshello"` mode, the TLS record layer is inspected and the ClientHello
   message is split across several smaller TLS records before being sent. Each
   fragment is a valid TLS record so the receiving server reassembles them
   transparently. This prevents DPI from reading the full Server Name Indication
   (SNI) in one packet.
-- In TCP segmentation mode each call to `Write` is split into chunks of random
+- In TCP segmentation mode, each call to `Write` is split into chunks of random
   size within `[length.min, length.max]` bytes, with an optional random delay of
   `[interval.min, interval.max]` milliseconds between chunks.
 

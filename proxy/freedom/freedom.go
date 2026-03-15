@@ -5,7 +5,6 @@ package freedom
 import (
 	"context"
 	"io"
-	"math/rand"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -334,13 +333,19 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
-// randBetween returns a random uint64 in [min, max]. If min == max, returns min.
+// randBetween returns a random uint64 in [min, max]. If min >= max, returns min.
 func randBetween(min, max uint64) uint64 {
 	if min >= max {
 		return min
 	}
-	return min + uint64(rand.Int63n(int64(max-min+1)))
+	return min + uint64(dice.Roll(int(max-min+1)))
 }
+
+// TLS content type for Handshake messages (RFC 5246 §6.2.1).
+const tlsContentTypeHandshake = 22
+
+// initialTLSBufSize is the starting size of the per-fragment TLS record buffer.
+const initialTLSBufSize = 2048
 
 // FragmentWriter wraps an io.Writer and fragments TCP data into smaller writes
 // to bypass Deep Packet Inspection (DPI) censorship.
@@ -363,7 +368,7 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 
 	// tlshello mode: only fragment the first TLS ClientHello record
 	if f.fragment.PacketsFrom == 0 && f.fragment.PacketsTo == 1 {
-		if f.count != 1 || len(b) <= 5 || b[0] != 22 {
+		if f.count != 1 || len(b) <= 5 || b[0] != tlsContentTypeHandshake {
 			return f.writer.Write(b)
 		}
 		// Parse the TLS record length from bytes 3-4
@@ -373,11 +378,11 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 			return f.writer.Write(b)
 		}
 		data := b[5:recordLen]
-		buff := make([]byte, 2048)
+		buff := make([]byte, initialTLSBufSize)
 		var combined []byte
 		maxSplit := int64(randBetween(f.fragment.MaxSplitMin, f.fragment.MaxSplitMax))
 		var splitNum int64
-		for from := 0; ; {
+		for from := 0; from < len(data); {
 			to := from + int(randBetween(f.fragment.LengthMin, f.fragment.LengthMax))
 			splitNum++
 			if to > len(data) || (maxSplit > 0 && splitNum >= maxSplit) {
@@ -402,9 +407,6 @@ func (f *FragmentWriter) Write(b []byte) (int, error) {
 				}
 				delay := randBetween(f.fragment.IntervalMin, f.fragment.IntervalMax)
 				time.Sleep(time.Duration(delay) * time.Millisecond)
-			}
-			if from >= len(data) {
-				break
 			}
 		}
 		if f.fragment.IntervalMax == 0 && len(combined) > 0 {
