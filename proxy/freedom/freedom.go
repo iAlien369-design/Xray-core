@@ -4,6 +4,8 @@ package freedom
 
 import (
 	"context"
+	"io"
+	"math/rand"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -169,7 +171,14 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 		var writer buf.Writer
 		if destination.Network == net.Network_TCP {
-			writer = buf.NewWriter(conn)
+			if h.config.Fragment != nil {
+				writer = buf.NewWriter(&FragmentWriter{
+					fragment: h.config.Fragment,
+					writer:   conn,
+				})
+			} else {
+				writer = buf.NewWriter(conn)
+			}
 		} else {
 			writer = NewPacketWriter(conn, h, ctx, UDPOverride)
 		}
@@ -323,4 +332,119 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		}
 	}
 	return nil
+}
+
+// randBetween returns a random uint64 in [min, max]. If min == max, returns min.
+func randBetween(min, max uint64) uint64 {
+	if min >= max {
+		return min
+	}
+	return min + uint64(rand.Int63n(int64(max-min+1)))
+}
+
+// FragmentWriter wraps an io.Writer and fragments TCP data into smaller writes
+// to bypass Deep Packet Inspection (DPI) censorship.
+//
+// In "tlshello" mode (PacketsFrom=0, PacketsTo=1), it intercepts the first TLS
+// ClientHello record and splits it into multiple smaller TLS records. This
+// prevents DPI systems from reading the full SNI in a single packet.
+//
+// In TCP segmentation mode, it splits all (or a range of) TCP writes into
+// smaller chunks with optional delays between them.
+type FragmentWriter struct {
+	fragment *Fragment
+	writer   io.Writer
+	count    uint64
+}
+
+// Write implements io.Writer with packet fragmentation.
+func (f *FragmentWriter) Write(b []byte) (int, error) {
+	f.count++
+
+	// tlshello mode: only fragment the first TLS ClientHello record
+	if f.fragment.PacketsFrom == 0 && f.fragment.PacketsTo == 1 {
+		if f.count != 1 || len(b) <= 5 || b[0] != 22 {
+			return f.writer.Write(b)
+		}
+		// Parse the TLS record length from bytes 3-4
+		recordLen := 5 + ((int(b[3]) << 8) | int(b[4]))
+		if len(b) < recordLen {
+			// Already fragmented or truncated
+			return f.writer.Write(b)
+		}
+		data := b[5:recordLen]
+		buff := make([]byte, 2048)
+		var combined []byte
+		maxSplit := int64(randBetween(f.fragment.MaxSplitMin, f.fragment.MaxSplitMax))
+		var splitNum int64
+		for from := 0; ; {
+			to := from + int(randBetween(f.fragment.LengthMin, f.fragment.LengthMax))
+			splitNum++
+			if to > len(data) || (maxSplit > 0 && splitNum >= maxSplit) {
+				to = len(data)
+			}
+			l := to - from
+			if 5+l > len(buff) {
+				buff = make([]byte, 5+l)
+			}
+			// Reconstruct the TLS record header with the fragment's length
+			copy(buff[:3], b)
+			buff[3] = byte(l >> 8)
+			buff[4] = byte(l)
+			copy(buff[5:], data[from:to])
+			from = to
+			if f.fragment.IntervalMax == 0 {
+				// Combine all fragments and send at once if interval is 0
+				combined = append(combined, buff[:5+l]...)
+			} else {
+				if _, err := f.writer.Write(buff[:5+l]); err != nil {
+					return 0, err
+				}
+				delay := randBetween(f.fragment.IntervalMin, f.fragment.IntervalMax)
+				time.Sleep(time.Duration(delay) * time.Millisecond)
+			}
+			if from >= len(data) {
+				break
+			}
+		}
+		if f.fragment.IntervalMax == 0 && len(combined) > 0 {
+			if _, err := f.writer.Write(combined); err != nil {
+				return 0, err
+			}
+		}
+		// Write any remaining data after the TLS record
+		if recordLen < len(b) {
+			if _, err := f.writer.Write(b[recordLen:]); err != nil {
+				return 0, err
+			}
+		}
+		return len(b), nil
+	}
+
+	// TCP segmentation mode: fragment packets in the specified range
+	inRange := false
+	if f.fragment.PacketsFrom == 0 && f.fragment.PacketsTo == 0 {
+		inRange = true // fragment all packets
+	} else if f.count >= f.fragment.PacketsFrom && (f.fragment.PacketsTo == 0 || f.count <= f.fragment.PacketsTo) {
+		inRange = true
+	}
+	if !inRange {
+		return f.writer.Write(b)
+	}
+
+	for from := 0; from < len(b); {
+		to := from + int(randBetween(f.fragment.LengthMin, f.fragment.LengthMax))
+		if to > len(b) {
+			to = len(b)
+		}
+		if _, err := f.writer.Write(b[from:to]); err != nil {
+			return from, err
+		}
+		from = to
+		if from < len(b) {
+			delay := randBetween(f.fragment.IntervalMin, f.fragment.IntervalMax)
+			time.Sleep(time.Duration(delay) * time.Millisecond)
+		}
+	}
+	return len(b), nil
 }

@@ -55,6 +55,86 @@
   - [REALITY (English)](https://cscot.pages.dev/2023/03/02/Xray-REALITY-tutorial/)
   - [XTLS-Iran-Reality (English)](https://github.com/SasukeFreestyle/XTLS-Iran-Reality)
 
+## Configuration
+
+### Fragment
+
+The **fragment** feature splits outgoing TCP data into smaller chunks, making it
+harder for Deep Packet Inspection (DPI) systems to identify and block traffic.
+It is configured on a `freedom` outbound.
+
+**JSON configuration example (TLS Hello fragmentation):**
+
+```json
+{
+  "outbounds": [
+    {
+      "tag": "fragment",
+      "protocol": "freedom",
+      "settings": {
+        "fragment": {
+          "packets": "tlshello",
+          "length": "100-200",
+          "interval": "10-20"
+        }
+      }
+    }
+  ]
+}
+```
+
+**JSON configuration example (TCP segmentation for packets 1–3):**
+
+```json
+{
+  "outbounds": [
+    {
+      "tag": "fragment",
+      "protocol": "freedom",
+      "settings": {
+        "fragment": {
+          "packets": "1-3",
+          "length": "50-100",
+          "interval": "0-5"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Fragment settings:**
+
+| Field      | Description                                                                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packets`  | Which packets to fragment. `"tlshello"` fragments only the TLS ClientHello (recommended for bypassing SNI-based DPI). A range like `"1-3"` fragments TCP packets 1 through 3. An empty string or omitting the field fragments all TCP packets. |
+| `length`   | Fragment size range in bytes, e.g. `"100-200"`. A random size between `min` and `max` is chosen for each fragment. Must be non-zero.                                           |
+| `interval` | Delay range in milliseconds between sending fragments, e.g. `"10-20"`. Use `"0-0"` for no delay.                                                                              |
+| `maxSplit` | *(Optional)* Maximum number of sub-fragments when using `"tlshello"` mode, e.g. `"2-3"`. Omit or set to `"0-0"` for unlimited.                                                |
+
+**How it works:**
+
+- In `"tlshello"` mode the TLS record layer is inspected and the ClientHello
+  message is split across several smaller TLS records before being sent. Each
+  fragment is a valid TLS record so the receiving server reassembles them
+  transparently. This prevents DPI from reading the full Server Name Indication
+  (SNI) in one packet.
+- In TCP segmentation mode each call to `Write` is split into chunks of random
+  size within `[length.min, length.max]` bytes, with an optional random delay of
+  `[interval.min, interval.max]` milliseconds between chunks.
+
+**Typical usage with Hiddify or similar clients:**
+
+Clients such as [Hiddify](https://github.com/hiddify/hiddify-app) expose this
+feature via a profile header:
+
+```
+#enable-fragment: true
+```
+
+When this header is present the client automatically adds a fragment-enabled
+`freedom` outbound to the generated Xray-core configuration.
+
 ## GUI Clients
 
 - OpenWrt
